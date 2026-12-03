@@ -17,12 +17,19 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
-OPAQUE = frozenset({'.git', '.hg', '.svn', '.venv', 'venv', '.conda', 'node_modules',
-                    '.idea', '.vscode', 'site-packages'})
+if __package__:
+    from .workspace_scout import MANAGED, _sensitive, checked_root
+else:
+    if __name__ == '__main__':
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from workspace_scout import MANAGED, _sensitive, checked_root
+
 CACHE_DIRS = frozenset({'__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache',
                         '.ipynb_checkpoints'})
+OPAQUE = (MANAGED | {'.conda', '.idea', '.vscode', 'site-packages'}) - CACHE_DIRS
 JUNK_FILES = frozenset({'thumbs.db', 'ehthumbs.db', 'desktop.ini', '.ds_store'})
 CONVENTIONAL = re.compile(
     r'^(readme|license|licence|changelog|contributing|notice|authors|makefile|dockerfile|'
@@ -58,11 +65,45 @@ def style(stem: str) -> str | None:
     return None
 
 
-def split_name(entry: Path) -> tuple[str, str]:
-    if entry.is_dir():
-        return entry.name, ''
-    stem, dot, ext = entry.name.rpartition('.')
-    return (stem, '.' + ext) if dot and stem else (entry.name, '')
+def split_name(entry: Path | str, is_dir: bool | None = None) -> tuple[str, str]:
+    if is_dir is None:
+        entry = Path(entry)
+        is_dir = entry.is_dir()
+    name = entry.name if isinstance(entry, Path) else entry
+    if is_dir:
+        return name, ''
+    stem, dot, ext = name.rpartition('.')
+    return (stem, '.' + ext) if dot and stem else (name, '')
+
+
+def children(folder: Path, prefix: str, skip: set[str]) -> tuple[list[tuple[str, os.stat_result]], int]:
+    entries = []
+    total = 0
+    with os.scandir(folder) as scan:
+        for item in scan:
+            total += 1
+            if (not _sensitive(item.name) and not item.name.casefold().endswith(('.pem', '.key'))
+                    and os.path.normcase(prefix + item.name) not in skip):
+                entries.append((item.name, item.stat(follow_symlinks=False)))
+    return entries, total
+
+
+def linked(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & 0x400)
+
+
+def audit_root(root: Path) -> Path:
+    root = checked_root(root)
+    if any(part.casefold() in OPAQUE | CACHE_DIRS or part.casefold().endswith(('.pem', '.key'))
+           for part in root.parts):
+        raise ValueError(f'Protected tree root: {root}')
+    return root
+
+
+def tree_level(entries: list[tuple[str, os.stat_result]], limit: int) -> tuple[list[tuple[str, bool]], int]:
+    ordered = sorted(entries, key=lambda item: (stat.S_ISREG(item[1].st_mode), item[0].casefold()))
+    shown = [(name, stat.S_ISDIR(info.st_mode) and not linked(info)) for name, info in ordered[:limit]]
+    return shown, len(ordered) - len(shown)
 
 
 def sha256(path: Path) -> str:
@@ -73,15 +114,41 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def duplicate_candidates(paths: list[Path], size: int, on_unreadable=None) -> list[Path]:
+    """Exclude large equal-size files with different ends before full hashing."""
+    if size < 1 << 20:
+        return paths
+    groups: dict[bytes, list[Path]] = defaultdict(list)
+    sample_bytes = 4096
+    for path in paths:
+        try:
+            with path.open('rb') as handle:
+                head = handle.read(sample_bytes)
+                if handle.seek(-sample_bytes, os.SEEK_END) != size - sample_bytes:
+                    raise OSError('file size changed during duplicate check')
+                tail = handle.read(sample_bytes)
+                if len(head) != sample_bytes or len(tail) != sample_bytes:
+                    raise OSError('short read during duplicate check')
+        except OSError as exc:
+            if on_unreadable is None:
+                raise
+            on_unreadable(path, exc)
+            continue
+        groups[hashlib.sha256(head + tail).digest()].append(path)
+    return [path for group in groups.values() if len(group) > 1 for path in group]
+
+
 def audit(root: Path, max_items: int = 15, max_root_files: int = 5, max_depth: int = 5,
-          exclude: tuple[str, ...] = ()) -> dict:
-    root = root.resolve(strict=True)
+          exclude: tuple[str, ...] = (), *, tree_limit: int | None = None) -> dict:
+    root = audit_root(root)
     findings: list[dict] = []
     opaque: list[str] = []
     files_by_size: dict[int, list[Path]] = defaultdict(list)
     project_styles: dict[str, dict[str, str]] = defaultdict(dict)
     counts = {'files': 0, 'dirs': 0, 'bytes': 0}
-    skip = {e.strip('/').casefold() for e in exclude}
+    skip = {os.path.normcase(e.strip('/')) for e in exclude}
+    # Keep just the visible portion for --tree. A pending level can also be unreadable.
+    levels = {root: None} if tree_limit is not None else {}
 
     def rel(path: Path) -> str:
         return path.relative_to(root).as_posix() or '.'
@@ -89,56 +156,64 @@ def audit(root: Path, max_items: int = 15, max_root_files: int = 5, max_depth: i
     def add(kind: str, path: Path, hint: str) -> None:
         findings.append({'kind': kind, 'path': rel(path), 'hint': hint})
 
-    def walk(folder: Path, depth: int) -> None:
+    def walk(folder: Path, depth: int, prefix: str = '') -> None:
         try:
-            entries = sorted(folder.iterdir(), key=lambda p: p.name.casefold())
+            entries, total = children(folder, prefix, skip)
+            if folder in levels:
+                level = tree_level(entries, tree_limit)
+                levels[folder] = level
+                for name, is_directory in level[0]:
+                    if is_directory and name.casefold() not in OPAQUE | CACHE_DIRS:
+                        levels[folder / name] = None
+            entries.sort(key=lambda item: item[0].casefold())
         except OSError as exc:
             add('unreadable', folder, str(exc))
             return
-        if folder != root and not entries:
+        if folder != root and total == 0:
             add('empty dir', folder, 'remove unless a tool requires it')
-        if folder != root and len(entries) == 1 and entries[0].is_dir() \
-                and entries[0].name not in OPAQUE | CACHE_DIRS:
-            add('single-child chain', folder, f'only contains {entries[0].name}/; flatten one level')
-        series = len({re.sub(r'\d+', '#', e.name) for e in entries}) == 1
-        if len(entries) > max_items and not series:
+        if folder != root and total == len(entries) == 1:
+            name, info = entries[0]
+            if stat.S_ISDIR(info.st_mode) and not linked(info) and name.casefold() not in OPAQUE | CACHE_DIRS:
+                add('single-child chain', folder, f'only contains {name}/; flatten one level')
+        if len(entries) > max_items and len({re.sub(r'\d+', '#', name) for name, _ in entries}) != 1:
             add('crowded', folder, f'{len(entries)} entries > {max_items}; group by purpose')
         if folder == root:
-            loose = [e for e in entries if e.is_file() and not CONVENTIONAL.match(e.name)
-                     and not e.name.startswith('.')]
+            loose = [name for name, info in entries if stat.S_ISREG(info.st_mode) and not linked(info)
+                     and not CONVENTIONAL.match(name) and not name.startswith('.')]
             if len(loose) > max_root_files:
                 add('root clutter', folder, f'{len(loose)} loose files at root > {max_root_files}')
         styles: dict[str, dict[str, list[str]]] = {'dir': defaultdict(list), 'file': defaultdict(list)}
         widths: dict[int, list[str]] = defaultdict(list)
-        for entry in entries:
-            key = rel(entry).casefold()
-            if key in skip or any(key.startswith(s + '/') for s in skip):
-                continue
-            name = entry.name
-            if entry.is_symlink():
+        for name, info in entries:
+            entry = folder / name
+            if linked(info):
                 add('link', entry, 'links are not followed')
                 continue
-            if entry.is_dir():
-                if name in OPAQUE:
-                    opaque.append(rel(entry))
+            is_dir = stat.S_ISDIR(info.st_mode)
+            if is_dir:
+                if name.casefold() in OPAQUE:
+                    opaque.append(prefix + name)
                     continue
-                if name in CACHE_DIRS:
+                if name.casefold() in CACHE_DIRS:
                     add('cache', entry, 'regenerable cache; delete')
                     continue
+            elif not stat.S_ISREG(info.st_mode):
+                add('special', entry, 'special files are not opened')
+                continue
             elif name.casefold() in JUNK_FILES or name.startswith('~$'):
                 add('junk', entry, 'OS/editor leftover; delete')
                 continue
             elif name.endswith(('.pyc', '.pyo')):
                 add('cache', entry, 'compiled cache; delete')
                 continue
-            stem, ext = split_name(entry)
+            stem, ext = split_name(name, is_dir)
             if name != name.strip() or '  ' in name:
                 add('whitespace', entry, 'leading/trailing/double spaces')
             if COPY.search(stem):
                 add('copy marker', entry, 'compare with the original; keep one')
             if VERSION.search(stem):
                 add('version marker', entry, 'keep one current version; fold or delete superseded ones')
-            if entry.is_dir() and name.casefold() in FORMAT_DIRS:
+            if is_dir and name.casefold() in FORMAT_DIRS:
                 add('format-named dir', entry, 'group by purpose, not by file type')
             if VAGUE.match(stem):
                 add('vague name', entry, 'name it after its content or purpose')
@@ -153,14 +228,15 @@ def audit(root: Path, max_items: int = 15, max_root_files: int = 5, max_depth: i
             if not name.startswith('.') and not CONVENTIONAL.match(name):
                 found = style(stem)
                 if found:
-                    styles['dir' if entry.is_dir() else 'file'][found].append(name)
-                    project_styles[found].setdefault(re.sub(r'\d+', '#', rel(entry)), rel(entry))
-            if entry.is_dir():
+                    styles['dir' if is_dir else 'file'][found].append(name)
+                    relative = prefix + name
+                    project_styles[found].setdefault(re.sub(r'\d+', '#', relative), relative)
+            if is_dir:
                 counts['dirs'] += 1
-                walk(entry, depth + 1)
+                walk(entry, depth + 1, prefix + name + '/')
             else:
                 counts['files'] += 1
-                size = entry.stat().st_size
+                size = info.st_size
                 counts['bytes'] += size
                 if depth + 1 > max_depth:
                     add('deep', entry, f'depth {depth + 1} > {max_depth}')
@@ -184,12 +260,22 @@ def audit(root: Path, max_items: int = 15, max_root_files: int = 5, max_depth: i
                                  'hint': f'project mostly {main_style} ({len(project_styles[main_style])}); '
                                          f'{len(sample)} {other} name(s): '
                                          + ', '.join(sample[:4]) + (' ...' if len(sample) > 4 else '')})
+    def unreadable_candidate(path, exc):
+        add('unreadable', path, f'duplicate check incomplete: {exc}')
+
     for size, paths in files_by_size.items():
         if len(paths) < 2:
             continue
         by_hash: dict[str, list[Path]] = defaultdict(list)
-        for path in paths:
-            by_hash[sha256(path)].append(path)
+        for path in duplicate_candidates(paths, size, unreadable_candidate):
+            try:
+                digest = sha256(path)
+                if path.stat().st_size != size:
+                    raise OSError('file size changed during duplicate check')
+            except OSError as exc:
+                unreadable_candidate(path, exc)
+                continue
+            by_hash[digest].append(path)
         for digest, same in by_hash.items():
             if len(same) > 1:
                 findings.append({'kind': 'duplicate', 'path': rel(same[0]),
@@ -200,33 +286,53 @@ def audit(root: Path, max_items: int = 15, max_root_files: int = 5, max_depth: i
     for index, item in enumerate(findings, 1):
         item['id'] = f'finding:{index}'
         summary[item['kind']] += 1
-    return {'root': str(root), 'counts': counts, 'summary': dict(sorted(summary.items())),
-            'findings': findings, 'opaque': opaque}
+    result = {'root': str(root), 'counts': counts, 'summary': dict(sorted(summary.items())),
+              'findings': findings, 'opaque': opaque}
+    if tree_limit is not None:
+        result['tree'] = render_tree(root, levels.get)
+    return result
 
 
-def tree(root: Path, max_entries: int = 25) -> list[str]:
-    lines = [root.resolve().name + '/']
+def render_tree(root: Path, get_level) -> list[str]:
+    lines = [root.name + '/']
 
     def walk(folder: Path, prefix: str) -> None:
-        entries = sorted(folder.iterdir(), key=lambda p: (p.is_file(), p.name.casefold()))
-        shown = entries[:max_entries]
-        for index, entry in enumerate(shown):
-            last = index == len(shown) - 1 and len(entries) <= max_entries
+        level = get_level(folder)
+        if level is None:
+            lines.append(f'{prefix}└── [unreadable]')
+            return
+        shown, remaining = level
+        for index, (name, is_directory) in enumerate(shown):
+            last = index == len(shown) - 1 and not remaining
             branch, child = ('└── ', '    ') if last else ('├── ', '│   ')
-            if entry.is_dir() and not entry.is_symlink():
-                total = sum(1 for _ in entry.rglob('*') if _.is_file())
-                if entry.name in OPAQUE | CACHE_DIRS:
-                    lines.append(f'{prefix}{branch}{entry.name}/  [{total} files, not expanded]')
+            if is_directory:
+                if name.casefold() in OPAQUE | CACHE_DIRS:
+                    lines.append(f'{prefix}{branch}{name}/  [not expanded]')
                     continue
-                lines.append(f'{prefix}{branch}{entry.name}/')
-                walk(entry, prefix + child)
+                lines.append(f'{prefix}{branch}{name}/')
+                walk(folder / name, prefix + child)
             else:
-                lines.append(f'{prefix}{branch}{entry.name}')
-        if len(entries) > max_entries:
-            lines.append(f'{prefix}└── ... {len(entries) - max_entries} more')
+                lines.append(f'{prefix}{branch}{name}')
+        if remaining:
+            lines.append(f'{prefix}└── ... {remaining} more')
 
     walk(root, '')
     return lines
+
+
+def tree(root: Path, max_entries: int = 25, exclude: tuple[str, ...] = ()) -> list[str]:
+    root = audit_root(root)
+    skip = {os.path.normcase(e.strip('/')) for e in exclude}
+
+    def read_level(folder: Path):
+        prefix = folder.relative_to(root).as_posix() + '/' if folder != root else ''
+        try:
+            entries, _ = children(folder, prefix, skip)
+        except OSError:
+            return None
+        return tree_level(entries, max_entries)
+
+    return render_tree(root, read_level)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -234,6 +340,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('root', type=Path)
     parser.add_argument('--json', action='store_true', help='print the full result as JSON')
     parser.add_argument('--tree', action='store_true', help='print a compact tree first')
+    parser.add_argument('--summary-only', action='store_true',
+                        help='omit individual findings from the output')
     parser.add_argument('--exclude', action='append', default=[],
                         help='root-relative path to skip (repeatable), e.g. a frozen archive')
     parser.add_argument('--max-items', type=int, default=15)
@@ -242,19 +350,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
-    result = audit(args.root, args.max_items, args.max_root_files, args.max_depth, tuple(args.exclude))
+    result = audit(args.root, args.max_items, args.max_root_files, args.max_depth, tuple(args.exclude),
+                   tree_limit=25 if args.tree and not args.json else None)
     if args.json:
+        if args.summary_only:
+            result = {**result, 'finding_count': len(result['findings'])}
+            del result['findings']
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     if args.tree:
-        print('\n'.join(tree(args.root)), end='\n\n')
+        print('\n'.join(result['tree']), end='\n\n')
     c = result['counts']
     print(f"{result['root']}: {c['files']} files, {c['dirs']} dirs, {c['bytes']:,} bytes; "
           f"{len(result['findings'])} findings")
     for kind, n in result['summary'].items():
         print(f'  {kind}: {n}')
-    for item in result['findings']:
-        print(f"- [{item['kind']}] {item['path']}: {item['hint']}")
+    if not args.summary_only:
+        for item in result['findings']:
+            print(f"- [{item['kind']}] {item['path']}: {item['hint']}")
     if result['opaque']:
         print('opaque (not descended): ' + ', '.join(result['opaque']))
     return 0

@@ -76,6 +76,7 @@ def inventory(root: Path, opaque: tuple[str, ...] = ()) -> dict:
     start = time.perf_counter()
     stack = [(root, '')]
     entries: dict[str, list[int]] = {}
+    directories: list[str] = []
     dirs = 0
     excluded = Counter()
     exclusions: list[dict] = []
@@ -108,6 +109,7 @@ def inventory(root: Path, opaque: tuple[str, ...] = ()) -> dict:
                     excluded[reason] += 1
                     exclusions.append({'path': relative, 'reason': reason})
                 else:
+                    directories.append(relative)
                     stack.append((Path(item.path), relative))
             elif stat.S_ISREG(info.st_mode):
                 reason = _classification(item.name, False, relative, opaque)
@@ -129,7 +131,8 @@ def inventory(root: Path, opaque: tuple[str, ...] = ()) -> dict:
                 excluded['special'] += 1
                 exclusions.append({'path': relative, 'reason': 'special'})
     return {'schema': 1, 'root': str(root), 'opaque': list(opaque),
-            'entries': entries, 'stats': {'files': len(entries), 'visited_directories': dirs,
+            'entries': entries, 'directories': sorted(directories),
+            'stats': {'files': len(entries), 'visited_directories': dirs,
                 'entry_stat_calls': entry_stat_calls, 'source_payload_files_opened': 0,
                 'logical_bytes': total_bytes, 'excluded_counts': dict(excluded),
                 'top_areas': dict(top), 'extension_counts': dict(extensions),
