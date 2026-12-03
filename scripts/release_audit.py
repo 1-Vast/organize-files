@@ -87,14 +87,15 @@ def _validate_git(errors: list[str], git: object, *, check_git: bool, scope: obj
         actual_status = run("status", "--porcelain")
         actual_branch = run("branch", "--show-current")
         actual_commit = run("rev-parse", "HEAD")
-        actual_remote = run("rev-parse", f"origin/{git.get('branch', '')}")
+        remote_ref = f"refs/heads/{git.get('branch', '')}"
+        actual_remote = run("ls-remote", "--exit-code", "--refs", "origin", remote_ref)
         if actual_status is not None and actual_status:
             _error(errors, "working tree is not clean")
         if actual_branch is not None and actual_branch != git.get("branch"):
             _error(errors, "reported branch does not match the working tree")
         if actual_commit is not None and actual_commit != git.get("commit"):
             _error(errors, "reported commit does not match HEAD")
-        if actual_remote is not None and actual_remote != git.get("remote_commit"):
+        if actual_remote is not None and f"{git.get('remote_commit')}\t{remote_ref}" not in actual_remote.splitlines():
             _error(errors, "reported remote commit does not match origin")
 
 
@@ -121,21 +122,23 @@ def validate(report: dict, *, check_git: bool = False) -> list[str]:
     _validate_inventory(errors, report.get("inventory"))
 
     findings = report.get("findings")
+    finding_paths: dict[str | int, str] = {}
     if not isinstance(findings, list):
         _error(errors, "findings must be a list")
     else:
-        seen: set[str] = set()
         exclusion_paths = [
             item["path"] for item in exclusions
             if isinstance(item, dict) and isinstance(item.get("path"), str)
         ] if isinstance(exclusions, list) else []
         for index, item in enumerate(findings):
-            if not isinstance(item, dict) or not item.get("id") or item.get("id") in seen:
+            finding_id = item.get("id") if isinstance(item, dict) else None
+            if type(finding_id) not in (str, int) or not finding_id or finding_id in finding_paths:
                 _error(errors, f"findings[{index}] needs a unique id")
                 continue
-            seen.add(item["id"])
             if not isinstance(item.get("path"), str) or not item["path"]:
                 _error(errors, f"findings[{index}] needs a path")
+                continue
+            finding_paths[finding_id] = item["path"]
             if item.get("disposition") not in DISPOSITIONS:
                 _error(errors, f"findings[{index}] has an invalid disposition")
             if item.get("disposition") in {"resolved", "retained_with_reason", "deferred", "blocked", "unknown"} and not item.get("evidence"):
@@ -189,6 +192,8 @@ def validate(report: dict, *, check_git: bool = False) -> list[str]:
             or findings_coverage.get("dispositioned", 0) < 0
         ):
             _error(errors, "coverage.findings.dispositioned must be a non-negative integer")
+        elif isinstance(findings_coverage, dict) and findings_coverage.get("dispositioned") != len(finding_paths):
+            _error(errors, "coverage.findings.dispositioned does not match the dispositions")
         archive_coverage = coverage.get("archive")
         if isinstance(archive_coverage, dict) and (
             type(archive_coverage.get("paths_verified")) is not int
@@ -202,29 +207,27 @@ def validate(report: dict, *, check_git: bool = False) -> list[str]:
         ):
             _error(errors, "coverage.delete needs non-negative paths_verified and bytes_removed_verified")
     tidy_audit = report.get("tidy_audit")
-    tidy_ids: set[str] = set()
     if not isinstance(tidy_audit, dict) or tidy_audit.get("root") != str(scope_root) or not isinstance(tidy_audit.get("findings"), list):
         _error(errors, "tidy_audit.findings is required")
     else:
+        tidy_by_id: dict[str | int, str] = {}
         for index, item in enumerate(tidy_audit["findings"]):
-            if not isinstance(item, dict) or not item.get("id") or not item.get("path"):
+            finding_id = item.get("id") if isinstance(item, dict) else None
+            if (type(finding_id) not in (str, int) or not finding_id
+                    or not isinstance(item.get("path"), str) or not item["path"]):
                 _error(errors, f"tidy_audit.findings[{index}] needs id and path")
+            elif finding_id in tidy_by_id:
+                _error(errors, f"tidy_audit.findings[{index}] has a duplicate id")
             else:
-                tidy_ids.add(item["id"])
-    if isinstance(findings, list) and tidy_ids:
-        finding_ids = {item.get("id") for item in findings if isinstance(item, dict)}
-        missing = sorted(tidy_ids - finding_ids)
+                tidy_by_id[finding_id] = item["path"]
+        missing = sorted(map(str, tidy_by_id.keys() - finding_paths.keys()))
         if missing:
             _error(errors, f"tidy_audit findings missing dispositions: {', '.join(missing)}")
-        if finding_ids - tidy_ids:
+        if finding_paths.keys() - tidy_by_id.keys():
             _error(errors, "findings contain ids absent from tidy_audit")
-        tidy_by_id = {
-            item["id"]: item["path"] for item in tidy_audit["findings"]
-            if isinstance(item, dict) and item.get("id") and item.get("path")
-        }
-        for item in findings:
-            if isinstance(item, dict) and item.get("id") in tidy_by_id and item.get("path") != tidy_by_id[item["id"]]:
-                _error(errors, f"finding path does not match tidy_audit for {item['id']}")
+        for finding_id in finding_paths.keys() & tidy_by_id.keys():
+            if finding_paths[finding_id] != tidy_by_id[finding_id]:
+                _error(errors, f"finding path does not match tidy_audit for {finding_id}")
     for key in ("recovery",):
         item = report.get(key)
         if isinstance(item, dict) and isinstance(item.get("manifest"), str):

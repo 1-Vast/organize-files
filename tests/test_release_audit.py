@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import release_audit  # noqa: E402
+import tidy_audit  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,6 +52,45 @@ def valid_report() -> dict:
 
 def test_valid_report_passes() -> None:
     assert release_audit.validate(valid_report()) == []
+
+
+def test_existing_report_with_numeric_ids_still_passes() -> None:
+    report = valid_report()
+    report["findings"][0]["id"] = report["tidy_audit"]["findings"][0]["id"] = 1
+    assert release_audit.validate(report) == []
+
+
+def test_scan_can_be_used_directly_as_disposition_evidence(tmp_path: Path) -> None:
+    (tmp_path / "CHANGELOG.md").touch()
+    (tmp_path / "notes 2024.3.5 to 2025.4.6.md").touch()
+    report = valid_report()
+    report["scope"]["root"] = str(tmp_path)
+    report["tidy_audit"] = tidy_audit.audit(tmp_path)
+    items = report["tidy_audit"]["findings"]
+    assert len([item for item in items if item["kind"] == "date format"]) == 2
+    report["findings"] = [
+        {"id": item["id"], "path": item["path"], "disposition": "retained_with_reason",
+         "evidence": "The referenced legacy report keeps its original filename."}
+        for item in items
+    ]
+    report["coverage"]["findings"]["dispositioned"] = len(items)
+    assert release_audit.validate(report) == []
+
+
+def test_empty_scan_duplicate_scan_id_and_wrong_coverage_are_rejected() -> None:
+    report = valid_report()
+    report["tidy_audit"]["findings"].clear()
+    assert release_audit.validate(report)
+    report["findings"].clear()
+    report["coverage"]["findings"]["dispositioned"] = 0
+    assert release_audit.validate(report) == []
+
+    report = valid_report()
+    report["tidy_audit"]["findings"] *= 2
+    assert release_audit.validate(report)
+    report = valid_report()
+    report["coverage"]["findings"]["dispositioned"] = 0
+    assert release_audit.validate(report)
 
 
 def test_complete_report_rejects_missing_finding_and_remote_match() -> None:
@@ -100,13 +141,13 @@ def test_check_git_uses_actual_repository_state(tmp_path: Path) -> None:
             ("status", "--porcelain"): " M file.txt",
             ("branch", "--show-current"): "main",
             ("rev-parse", "HEAD"): "abc",
-            ("rev-parse", "origin/main"): "abc",
+            ("ls-remote", "--exit-code", "--refs", "origin", "refs/heads/main"): "abc\trefs/heads/main",
         }
         return Result(outputs.get(tuple(operation), ""))
 
     with patch.object(release_audit.subprocess, "run", side_effect=fake_run):
         errors = release_audit.validate(report, check_git=True)
-    assert "working tree is not clean" in errors
+    assert errors == ["working tree is not clean"]
 
 
 def test_malformed_git_and_mismatched_tidy_path_fail() -> None:
@@ -116,6 +157,25 @@ def test_malformed_git_and_mismatched_tidy_path_fail() -> None:
     report = valid_report()
     report["tidy_audit"]["findings"][0]["path"] = "other.md"
     assert release_audit.validate(report)
+
+
+def test_check_git_reads_published_branch_even_when_tracking_ref_is_stale(tmp_path: Path) -> None:
+    origin = tmp_path / "origin"
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "init", "-b", "main", str(origin)], check=True)
+    commit = [
+        "git", "-C", str(origin), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+        "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m",
+    ]
+    subprocess.run([*commit, "initial"], check=True)
+    subprocess.run(["git", "clone", str(origin), str(checkout)], check=True)
+    accepted = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+    report = valid_report()
+    report["git"].update(repository=str(checkout), commit=accepted, remote_commit=accepted)
+    assert release_audit.validate(report, check_git=True) == []
+
+    subprocess.run([*commit, "later publication"], check=True)
+    assert release_audit.validate(report, check_git=True) == ["reported remote commit does not match origin"]
 
 
 def test_boolean_counts_are_rejected() -> None:

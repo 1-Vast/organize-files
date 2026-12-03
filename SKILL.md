@@ -79,4 +79,6 @@ Before and after a move, inspect the visible file surface and validate current c
 
 必要检查通过且无验收缺口即收口。分别说明科研重构与物理清理的已完成、保留和受阻项；有缺口交付部分完成，必要条件不足说明受阻。发生整理时同口径统计文件、目录、字节变化，包成员另计，并附整理后目录树、删除清单及 `tidy_audit.py` 的剩余项与理由；仅检查直接回答。临时计划、恢复与评价记录放项目外，验收前不移除唯一恢复源。
 
-**发布到 Git 时增加独立门槛。** 生成一份机器可读的整理报告，至少包含 `scope`、同口径 `inventory.before/after`（`files`、`dirs`、`bytes`、`root_entries`）、逐条 `tidy_audit` finding、每条 finding 的 path、disposition 和 evidence、带结果的操作清单、链接检查、非空测试退出码、恢复清单、findings/archive/delete 覆盖、独立审核者和 Git commit。用 `scripts/release_audit.py` 验证报告。发布前在最终工作树重新检查，确认核心工作区干净、接受的 commit 等于远程目标分支 tip，随后再推送并重新 fetch 核对。`COMPLETE` 只允许 `resolved` 或 `retained_with_reason`，不能带 unresolved 项；嵌套仓库、运行时目录和明确保护项必须单独声明。使用 `--check-git` 时必须由工具实际读取工作树、分支、HEAD 和远程分支状态。
+**发布到 Git 的整理任务。** 将据以处置的 `tidy_audit.py --json` 完整扫描保存在报告的 `tidy_audit` 中。每条处置引用该次扫描的 `id` 和 `path`，写明 `disposition` 和 `evidence`。编号只适用于原扫描。对缺少 ID 的历史快照，可按其原有顺序在报告副本中一次编号。`coverage.findings.dispositioned` 填实际处置条数。`COMPLETE` 要求每条处置为 `resolved` 或 `retained_with_reason` 且未决项为空。
+
+报告同时记录 `scope`、同口径的 `inventory.before/after`（`files`、`dirs`、`bytes`、`root_entries`）、操作结果、链接检查、测试退出码、恢复清单、归档和删除覆盖、独立审核者及 Git 提交。嵌套仓库、运行时目录和明确保护项单独声明。推送前在最终工作树复验内容、分支、HEAD 和工作树状态。推送后记录 `origin` 目标分支的实际提交，运行 `python scripts/release_audit.py <报告路径> --check-git`，由工具直接查询该远端并与已审核提交核对。

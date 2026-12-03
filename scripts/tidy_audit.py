@@ -197,7 +197,8 @@ def audit(root: Path, max_items: int = 15, max_root_files: int = 5, max_depth: i
                                          + ', '.join(rel(p) for p in same[1:])})
     findings.sort(key=lambda f: (f['kind'], f['path']))
     summary: dict[str, int] = defaultdict(int)
-    for item in findings:
+    for index, item in enumerate(findings, 1):
+        item['id'] = f'finding:{index}'
         summary[item['kind']] += 1
     return {'root': str(root), 'counts': counts, 'summary': dict(sorted(summary.items())),
             'findings': findings, 'opaque': opaque}
