@@ -1,4 +1,4 @@
 interface:
   display_name: "文件科学整理"
-  short_description: "按研究主题整理各层资料，合批处置旧件，核查现行入口和保留证据"
-  default_prompt: "使用 $organize-files 整理指定目录。按研究问题整合现行正文和配套资料，在已有授权内连续处理各层旧件，验证入口、原始依据与实际去向。指定只读检查或局部任务时按该范围执行。"
+  short_description: "以秩序、彻底和精炼为准重构目录，由轻量执行者核查内容、实际归并并验证入口"
+  default_prompt: "使用 $organize-files 按当前用途重构指定目录，优先使用轻量执行模型，查齐各层资料、归并重复内容并验证现行入口。"

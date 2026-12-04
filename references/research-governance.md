@@ -18,15 +18,15 @@
 
 ### Consolidation and retirement gate
 
-Consolidate by research question or user task, not by calendar. First identify the one current report or chapter that readers and downstream tasks actually use; add a compact correction or route paragraph there when it can carry the new fact. Create a separate report only when the question, evidence contract or audience materially diverges and the existing surface would become harder to use.
+Design the maintained entry around the research question or reader task. In a full reconstruction, choose the clearest route across all drafts. For local maintenance, update the relevant existing passage. Separate supporting files when they serve a distinct question, evidence requirement or audience.
 
 Before replacing different scientific narratives with a consolidated report, build a claim-scoped coverage map for unique numbers, conditions, protocol identity, evidence level, limitations and execution status. Confirm every current consumer and preserve stable source IDs, exact recoverable originals and correction/supersession links. A summary, hash, or navigation link alone is not semantic coverage.
 
 Use a staged disposition: retain, integrate unique findings into the current report with explicit source links, quarantine invalid material, or delete only after the applicable coverage and dependency gates pass. Archiving originals and adding pointers is physical organization; label semantic reconciliation as pending until unique findings and corrections are integrated. Exact byte duplicates use hash, source-identity and dependency checks rather than narrative coverage maps. Keep the old path only as provenance when it is no longer a live interface.
 
-沿用现有入口和按问题维护的详细报告，不强制单一巨型报告或固定数量。只有问题实质分化、当前使用确有收益时才拆分；拆分必须修引用，不复制同一长段。来源层保留运行、原文、修订及冻结版本，以稳定身份引用，不把全部原文反复嵌入现行报告。
+整目录按当前用途选择入口，合并重叠正文，必要时重排章节并更新真实调用。直接指向详细材料和独有证据；旧说明只在仍影响当下判断时进入现行正文。
 
-每次更新先判断：
+局部维护时先判断：
 
 1. 同问题是否已有权威报告/章节？有则使用它，无变化保持字节和mtime，不新建FINAL_v2或整理总结。
 2. 新证据是否改变数值、解释、限制、证据等级、使用状态或既有下一步？只更新实际受影响章节及当前消费者；元数据变化只触发复核，不自动翻转结论。
