@@ -7,6 +7,7 @@ verification if relevant. OUTPUT is published only after complete readback.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -18,10 +19,20 @@ import zipfile
 
 if __package__:
     from .organization_ops import _default_protected, _no_links, _parts, _root
+    from .tidy_audit import CACHE_DIRS, OPAQUE
+    from .workspace_scout import _sensitive
 else:
     if __name__ == '__main__':
         sys.path.insert(0, str(Path(__file__).resolve().parent))
     from organization_ops import _default_protected, _no_links, _parts, _root
+    from tidy_audit import CACHE_DIRS, OPAQUE
+    from workspace_scout import _sensitive
+
+MANAGED = OPAQUE | CACHE_DIRS
+
+
+def protected_name(name):
+    return name.casefold() in MANAGED or _sensitive(name) or _default_protected([name])
 
 
 def signature(info):
@@ -39,7 +50,7 @@ def inventory(root, protected):
             empty.append(folder.relative_to(root).as_posix() + '/')
         for path in children:
             name = path.relative_to(root).as_posix()
-            if _default_protected([path.name]) or os.path.normcase(name) in protected:
+            if protected_name(path.name) or os.path.normcase(name) in protected:
                 raise ValueError('Protected member in source directory')
             if '\\' in path.name:
                 raise ValueError('Ambiguous ZIP member name')
@@ -58,11 +69,14 @@ def inventory(root, protected):
 
 
 def pack(source: Path, output: Path, protected=()):
-    root = _root(str(source.absolute()))
+    source = source.absolute()
     output = output.absolute()
+    if any(protected_name(part) for part in (*source.parts, *output.parts)):
+        raise ValueError('Protected source or output path')
+    root = _root(str(source))
     _no_links(output)
     parent = _root(str(output.parent))
-    if _default_protected([output.name]) or output.resolve().is_relative_to(root):
+    if output.resolve().is_relative_to(root):
         raise ValueError('Output must be outside the source and protection boundary')
     _parts(output.name)
     if output.exists():
@@ -104,7 +118,17 @@ def pack(source: Path, output: Path, protected=()):
         if inventory(root, excluded) != (files, empty):
             raise ValueError('Source tree changed while packing')
         _no_links(output)
-        os.link(stage, output)
+        if os.name == 'nt':
+            # Windows rename on the same volume fails atomically if output exists.
+            os.rename(stage, output)
+        else:
+            try:
+                os.link(stage, output)
+            except OSError as exc:
+                if exc.errno not in {errno.ENOTSUP, errno.EPERM, errno.ENOSYS}:
+                    raise
+                raise OSError('Cannot publish exclusively here; choose an authorized output '
+                              'directory that supports hard links.') from exc
     finally:
         stage.unlink(missing_ok=True)
     return {'files': len(files), 'bytes': sum(state[0] for state, _, _ in files.values()),

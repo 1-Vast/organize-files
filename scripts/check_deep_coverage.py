@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -60,7 +61,18 @@ def dispositions(ledger: dict, before: dict, after: dict, errors: list[str]) -> 
     return records
 
 
-def check(before: dict, after: dict, ledger: dict) -> list[str]:
+def read_snapshot_pair(before_file: Path, after_file: Path) -> tuple[dict, dict, dict]:
+    snapshots, identity = [], {}
+    for phase, path in zip(PHASES, (before_file, after_file)):
+        raw = path.read_bytes()
+        snapshots.append(json.loads(raw.decode('utf-8-sig')))
+        identity[phase] = hashlib.sha256(raw).hexdigest()
+    return snapshots[0], snapshots[1], identity
+
+
+def check(before: dict, after: dict, ledger: dict, *, snapshot_sha256: dict | None = None) -> list[str]:
+    if 'snapshot_sha256' in ledger and (snapshot_sha256 is None or ledger['snapshot_sha256'] != snapshot_sha256):
+        return ['Ledger snapshot hashes do not match the exact input files.']
     if any(before[key] != after[key] for key in ('schema', 'root', 'opaque')):
         return ['Snapshots must use the same schema, root and opaque prefixes.']
 
@@ -103,9 +115,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument(name, type=Path)
     args = parser.parse_args(argv)
     try:
-        documents = [json.loads(path.read_text(encoding='utf-8-sig'))
-                     for path in (args.before, args.after, args.ledger)]
-        errors = check(*documents)
+        before, after, identity = read_snapshot_pair(args.before, args.after)
+        ledger = json.loads(args.ledger.read_text(encoding='utf-8-sig'))
+        errors = check(before, after, ledger, snapshot_sha256=identity)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         parser.exit(2, f'check_deep_coverage: {error}\n')
     if errors:

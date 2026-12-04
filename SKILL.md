@@ -9,7 +9,7 @@ description: 科学重构本地文件或文件夹，核实内容，整合零散�
 
 ## 先辨明交付
 
-- **整理一个或多个目录**：默认覆盖指定根的各层，包括深处的旧版、配套代码、附件和已移位的子树。先做一份全范围前态；从现行入口定位各研究问题，在范围内实际整合、落位并验收。[深度整理流程](references/deep-organization.md)
+- **整理一个或多个目录**：默认覆盖指定根的各层，包括深处的旧版、配套代码、附件和已移位的子树。先做一份全范围前态；从现行入口定位各研究问题，在范围内实际整合、落位并验收。常规任务直接用下文的命令；遇到多源冲突、压缩包替代原件或中断接续时再定位[深度流程的相应小节](references/deep-organization.md)。
 - **检查、评估或只提建议**：只读回答指定问题。用户指定子集、局部修复或复查时，只处理目标及受影响的依赖。复用仍有效的证据；元数据零变化仍须回看上次未结项。[增量执行](references/task-execution.md) · [复现核查](references/research-governance.md#复现资料核查)
 - **改进本技能**：只改技能并在隔离夹具验证。用户另给实际整理目标时，把每个目标的实际整改作为独立交付。[质量基准](references/quality-benchmark.md)
 
@@ -37,7 +37,20 @@ description: 科学重构本地文件或文件夹，核实内容，整合零散�
 
 ## 把时间花在会改变处置的地方
 
+已有一整套查清用途且需原样保留的散件，可在允许的恢复位置整目录迁移，一次读回核对完整成员和原位置。采用删除时仍走清单。首次取证就集中读取同一问题的报告、实际消费者和原始结果；中途只补还会改变处置的证据。最后核验直接回用这些事实和已保存的扫描。
+
 先盘点一次。按研究问题或依赖闭包合批，分支独立且规模合适时并行调查，一个写入者合并共享报告。相同协议和证据的条目可共用一次审阅，列出全部成员，异常单列。每批仅回读变更产物、关键证据和受影响的消费者；最后一次实际修改后再做同口径全范围核对。已验且身份、协议和使用关系仍匹配的工作可复用。对照取样可筛选重复候选，字节相同的结论须完整哈希；完整性校验按迁移、恢复和删除的实际需要执行。
+
+两次 `capture` 分别放在首次修改前、最后一次修改后，两次之间直接完成可执行批次。将占位路径换成已授权的位置；如有保护范围，两次都加相同的 `--opaque`。现有扫描和调查结果可以直接复用。
+
+```text
+python scripts/deep_review.py capture <root> <before.json>
+# 整理内容和文件，验证真实入口和可恢复性
+python scripts/deep_review.py capture <root> <after.json>
+python scripts/deep_review.py draft <before.json> <after.json> <ledger.json>
+# 按实际取证补全每组依据、分出例外
+python scripts/check_deep_coverage.py <before.json> <after.json> <ledger.json>
+```
 
 | 工具 | 何时用 |
 |---|---|
@@ -54,6 +67,6 @@ description: 科学重构本地文件或文件夹，核实内容，整合零散�
 
 范围内可推进的工作已办完，才判定整体状态。全部必要核验通过为 `COMPLETE`；还有具体的权限、证据或用户取舍缺口时为 `PARTIAL`；所有必要行动都缺少前置条件、没有独立工作可做时为 `BLOCKED`。纯检查直接回答发现。实际整理交付现行入口和简明目录树、同口径前后数量及字节、合并／归档／实际删除及恢复位置、剩余项及理由。包成员另计，同卷移动的磁盘节省为零；删除清单的逻辑字节与实测磁盘释放量分别报告。复跑已完成任务应能复用原结果。
 
-**发布到 Git 的整理任务。** 将据以处置的 `tidy_audit.py --json` 完整扫描保存在报告的 `tidy_audit` 中。每条处置引用该次扫描的 `id` 和 `path`，写明 `disposition` 和 `evidence`。编号只适用于原扫描。对缺少 ID 的历史快照，可按其原有顺序在报告副本中一次编号。`coverage.findings.dispositioned` 填实际处置条数。`COMPLETE` 要求每条处置为 `resolved` 或 `retained_with_reason` 且未决项为空。
+**发布到 Git 的整理任务。** 将据以处置的完整命名扫描保存在报告的 `tidy_audit` 中。可从相应 capture 快照直接取 `tidy_audit`，单独运行 `tidy_audit.py --json` 的旧流程也可沿用。每条处置引用该次扫描的 `id` 和 `path`，写明 `disposition` 和 `evidence`。编号只适用于原扫描。对缺少 ID 的历史快照，可按其原有顺序在报告副本中一次编号。`coverage.findings.dispositioned` 填实际处置条数。`COMPLETE` 要求每条处置为 `resolved` 或 `retained_with_reason` 且未决项为空。
 
 报告同时记录 `scope`、同口径的 `inventory.before/after`（`files`、`dirs`、`bytes`、`root_entries`）、操作结果、链接检查、测试退出码、恢复清单、归档和删除覆盖、独立审核者及 Git 提交。嵌套仓库、运行时目录和明确保护项单独声明。推送前在最终工作树复验内容、分支、HEAD 和工作树状态。推送后记录 `origin` 目标分支的实际提交，运行 `python scripts/release_audit.py <报告路径> --check-git`，由工具直接查询该远端并与已审核提交核对。

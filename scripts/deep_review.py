@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-import hashlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -13,27 +13,36 @@ import tempfile
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 if __package__:
-    from .check_deep_coverage import FINAL, PHASES, dispositions, snapshot_paths
+    from .check_deep_coverage import FINAL, PHASES, dispositions, read_snapshot_pair, snapshot_paths
     from .tidy_audit import audit, audit_root
     from .workspace_scout import _output_path, inventory
 else:
-    from check_deep_coverage import FINAL, PHASES, dispositions, snapshot_paths
+    from check_deep_coverage import FINAL, PHASES, dispositions, read_snapshot_pair, snapshot_paths
     from tidy_audit import audit, audit_root
     from workspace_scout import _output_path, inventory
 
 
 def publish(output: Path, document: dict, *, readable: bool = False) -> None:
     """Publish only a complete file. A concurrent writer keeps its own result."""
-    with tempfile.NamedTemporaryFile('w', dir=output.parent, prefix='.deep-review-',
-                                     suffix='.partial', encoding='utf-8', delete=False) as stream:
-        staging = Path(stream.name)
+    stream = tempfile.NamedTemporaryFile('w', dir=output.parent, prefix='.deep-review-',
+                                         suffix='.partial', encoding='utf-8', delete=False)
+    staging = Path(stream.name)
     try:
-        with staging.open('w', encoding='utf-8') as stream:
+        with stream:
             json.dump(document, stream, ensure_ascii=False, indent=2 if readable else None)
             stream.write('\n')
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(staging, output)
+        if os.name == 'nt':
+            os.rename(staging, output)  # On Windows rename never replaces a destination.
+        else:
+            try:
+                os.link(staging, output)
+            except OSError as exc:
+                if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+                    raise
+                raise OSError('Cannot publish a new file atomically here; use an external directory '
+                              'whose filesystem permits hard links.') from exc
     finally:
         staging.unlink(missing_ok=True)
 
@@ -50,11 +59,18 @@ def capture(root: Path, output: Path, opaque: list[str]) -> dict:
     output = new_output(output, root)
     snapshot = inventory(root, tuple(opaque))
     report = audit(root, exclude=tuple(snapshot['opaque']))
+    verified = inventory(root, tuple(snapshot['opaque']))
+    if (snapshot['entries'] != verified['entries'] or snapshot['directories'] != verified['directories']
+            or snapshot['stats']['excluded_counts'] != verified['stats']['excluded_counts']
+            or {(e['path'], e['reason']) for e in snapshot['stats']['excluded_paths']}
+            != {(e['path'], e['reason']) for e in verified['stats']['excluded_paths']}):
+        raise ValueError('Workspace metadata changed during capture; retry when the affected scope is stable.')
+    snapshot['consistency_scan_seconds'] = verified['seconds']
     snapshot['tidy_audit'] = report
     publish(output, snapshot)
     return {'output': str(output), 'files': snapshot['stats']['files'],
             'directories': len(snapshot['directories']), 'findings': len(report['findings']),
-            'finding_types': report['summary']}
+            'finding_types': report['summary'], 'consistency_scan_seconds': verified['seconds']}
 
 
 def reviewed_groups(prior: dict, identity: dict, before: dict, after: dict,
@@ -87,16 +103,11 @@ def reviewed_groups(prior: dict, identity: dict, before: dict, after: dict,
 
 
 def draft(before_file: Path, after_file: Path, output: Path, reviewed: Path | None) -> dict:
-    snapshots, identity = [], {}
-    for phase, path in zip(PHASES, (before_file, after_file)):
-        raw = path.read_bytes()
-        snapshots.append(json.loads(raw.decode('utf-8-sig')))
-        identity[phase] = hashlib.sha256(raw).hexdigest()
-    before, after = snapshots
+    before, after, identity = read_snapshot_pair(before_file, after_file)
     if any(before[k] != after[k] for k in ('schema', 'root', 'opaque')):
         raise ValueError('Snapshot roots, scopes and schemas must agree.')
     output = new_output(output, Path(before['root']))
-    remaining = {phase: snapshot_paths(snap) for phase, snap in zip(PHASES, snapshots)}
+    remaining = {'before': snapshot_paths(before), 'after': snapshot_paths(after)}
     unchanged = {path for path in remaining['before'] & remaining['after']
                  if before['entries'].get(path) == after['entries'].get(path)}
     groups = []

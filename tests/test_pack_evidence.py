@@ -43,7 +43,8 @@ def test_refuses_overwrite_and_source_containment(tmp_path):
         pack_evidence.pack(src, src / 'result.zip')
 
 
-@pytest.mark.parametrize(('path', 'protected'), [('.env', []), ('nested/records', ['nested'])])
+@pytest.mark.parametrize(('path', 'protected'),
+                         [('.env', []), ('.idea/deployment.xml', []), ('nested/records', ['nested'])])
 def test_rejects_whole_package_on_protected_member(tmp_path, path, protected):
     source = tmp_path / 'source'
     file = source / path
@@ -116,3 +117,42 @@ def test_tree_change_after_streaming_rejects_whole_package(tmp_path, monkeypatch
     with pytest.raises(ValueError, match='tree changed'):
         pack_evidence.pack(source, tmp_path / 'result.zip')
     assert set(tmp_path.iterdir()) == {source}
+
+
+def test_cli_checks_source_members_and_output_boundaries(tmp_path):
+    ordinary = tmp_path / 'records'
+    ordinary.mkdir()
+    member_tree = tmp_path / 'archive-parts'
+    member_tree.mkdir()
+    (member_tree / 'tokens.json').write_bytes(b'fictional test data')
+    private = tmp_path / 'private_key.txt'
+    private.mkdir()
+    child = private / 'nested'
+    child.mkdir()
+    cases = [(member_tree, tmp_path / 'a.zip'), (child, tmp_path / 'b.zip'),
+             (private, tmp_path / 'c.zip'), (ordinary, child / 'd.zip'),
+             (ordinary, tmp_path / 'tokens.zip')]
+    for source, output in cases:
+        result = subprocess.run([sys.executable, '-I', str(SCRIPTS / 'pack_evidence.py'),
+                                 str(source), str(output)], capture_output=True)
+        assert result.returncode == 2 and b'Protected' in result.stderr
+        assert not output.exists()
+
+
+def test_exclusive_publish_preserves_concurrently_created_target(tmp_path, monkeypatch):
+    src = tmp_path / 'source'
+    src.mkdir()
+    (src / 'record').write_text('source')
+    out = tmp_path / 'archive.zip'
+    method = 'rename' if os.name == 'nt' else 'link'
+    publish = getattr(os, method)
+
+    def competing_writer(stage, output):
+        output.write_bytes(b'concurrent publication')
+        return publish(stage, output)
+
+    monkeypatch.setattr(os, method, competing_writer)
+    with pytest.raises(FileExistsError):
+        pack_evidence.pack(src, out)
+    assert out.read_bytes() == b'concurrent publication'
+    assert set(tmp_path.iterdir()) == {src, out}
