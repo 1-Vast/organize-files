@@ -12,16 +12,20 @@
 
 由执行者核对路径、哈希和现行入口。重要科学结论的独立审阅可交给另一可用代理，给它原始材料和需核实的范围，先取独立判断，再比对正文。若缺少独立审阅条件，明确限制相关结论的验收范围，继续完成其他可验证工作。用户只需决定确实归其掌握的选择。
 
-**双向对账。** 原位置的成员应有已验证的去向或保留依据，最终位置的成员应具有用途且可查。前后在相同根、相同保护边界运行以下命令。示例中的 JSON 文件位于项目外、已允许写入的位置；将 `<root>`、`<protected>` 和各 JSON 路径换成实际值。有多个保护前缀时重复相应参数。
+**双向对账。** 原位置的成员应有已验证的去向或保留依据，最终位置的成员应具有用途且可查。整理前后使用同一根和同一保护范围。把以下占位符换成实际路径；无保护前缀时省略 `--opaque`，多个前缀可重复传入。输出放在获准的项目外目录，用新文件名保留原始依据。
 
 ```text
-python scripts/workspace_scout.py --root <root> --opaque <protected> --snapshot-out <before.json>
-python scripts/tidy_audit.py <root> --exclude <protected> --json
-# 实施整理并核实内容、受影响的入口与归档。保留前后两次命名审计的完整输出。
-python scripts/tidy_audit.py <root> --exclude <protected> --json
-python scripts/workspace_scout.py --root <root> --opaque <protected> --snapshot-out <after.json>
+python scripts/deep_review.py capture <root> <before.json> --opaque <protected>
+# 完成内容核查、实际整理、受影响入口和恢复验证。
+python scripts/deep_review.py capture <root> <after.json> --opaque <protected>
+python scripts/deep_review.py draft <before.json> <after.json> <ledger.json>
+# 依据实际取证填写处置、依据及读回结果。拆分不同用途，未核验项继续办理。
 python scripts/check_deep_coverage.py <before.json> <after.json> <ledger.json>
 ```
+
+草稿按父目录列出显式成员，并将身份改变的文件分开登记。生成的 `pending` 不能通过验收。同一对快照可以用 `draft ... --reviewed <已有草稿>` 延续已审成员；发生新的实际修改时生成新后态并复核受影响成员。采集包含元数据与命名审计两个步骤，所得记录可直接供覆盖与报告复用。
+
+需要保全已拆散的一套资料时，可运行 `python scripts/pack_evidence.py <已审查的源目录> <新包>`。它保留相对成员并读回核验内容；若该包本身应能被特定软件使用，另验格式、内部引用和实际打开。执行者再按授权处置源目录、核实当前入口，并按所需文件元数据判断是否保留原件。
 
 `ledger.json` 可以沿用旧格式：`before` 和 `after` 分别把根相对路径对应到 `disposition`、`basis` 和 `evidence`。同一依据适用于多项时，可从已审阅的批次成员直接导出 `groups`，无需人工重复录入。以下是记录片段，仅覆盖列出的两个成员。
 
